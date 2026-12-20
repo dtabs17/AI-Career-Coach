@@ -114,6 +114,9 @@ export default function Interviews() {
 
   const recognitionRef = useRef(null);
   const audioRef = useRef(null);
+  const synthRef = useRef(null);
+  const ttsRequestRef = useRef(null);
+  const ttsTimerRef = useRef(null);
 
   const [isListening, setIsListening] = useState(false);
   const [voiceSupported, setVoiceSupported] = useState(false);
@@ -157,23 +160,40 @@ export default function Interviews() {
     };
   }, []);
 
-  // Auto-play the question audio each time a new turn loads. The 700ms delay
-  // gives React time to commit the new turn to the DOM and the browser time to
-  // settle before the audio fetch starts, preventing a flash of unstyled content
-  // mid-playback on slower connections.
+  // Auto-play the question after the new turn has rendered.
   useEffect(() => {
     if (!currentTurn?.question) return;
-    const timer = setTimeout(() => { speakQuestion(currentTurn.question); }, 700);
-    return () => clearTimeout(timer);
+    ttsTimerRef.current = setTimeout(() => {
+      ttsTimerRef.current = null;
+      speakQuestion(currentTurn.question);
+    }, 700);
+    return () => stopTts();
   }, [currentTurn?.id]);
 
+  function releaseAudio() {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audioRef.current = null;
+    audio.onplay = audio.onpause = audio.onended = audio.onerror = null;
+    audio.pause();
+    URL.revokeObjectURL(audio.src);
+    audio.removeAttribute("src");
+  }
 
   function stopTts() {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.src = "";
-      audioRef.current = null;
+    clearTimeout(ttsTimerRef.current);
+    ttsTimerRef.current = null;
+    const request = ttsRequestRef.current;
+    ttsRequestRef.current = null;
+    request?.abort();
+    releaseAudio();
+    if (synthRef.current) {
+      const utt = synthRef.current;
+      synthRef.current = null;
+      utt.onstart = utt.onpause = utt.onresume = utt.onend = utt.onerror = null;
+      window.speechSynthesis?.cancel();
     }
+    setTtsLoading(false);
     setTtsSpeaking(false);
     setTtsPaused(false);
   }
@@ -181,17 +201,27 @@ export default function Interviews() {
   function pauseTts() {
     if (audioRef.current && !audioRef.current.paused) {
       audioRef.current.pause();
-      setTtsSpeaking(false);
-      setTtsPaused(true);
+    } else if (synthRef.current) {
+      window.speechSynthesis?.pause();
+    } else {
+      return;
     }
+    setTtsSpeaking(false);
+    setTtsPaused(true);
   }
 
-  function resumeTts() {
-    if (audioRef.current && audioRef.current.paused) {
-      // Rewind by 1.2 seconds before resuming. Audio paused mid-sentence sounds
-      // abrupt on resume, so a short rewind provides natural overlap.
-      audioRef.current.currentTime = Math.max(0, audioRef.current.currentTime - 1.2);
-      audioRef.current.play();
+  async function resumeTts() {
+    const audio = audioRef.current;
+    if (audio && audio.paused) {
+      // A short rewind gives the listener some context when resuming.
+      audio.currentTime = Math.max(0, audio.currentTime - 1.2);
+      try {
+        await audio.play();
+      } catch {
+        if (audioRef.current === audio) stopTts();
+      }
+    } else if (synthRef.current) {
+      window.speechSynthesis?.resume();
       setTtsPaused(false);
       setTtsSpeaking(true);
     }
@@ -199,34 +229,75 @@ export default function Interviews() {
 
   async function speakQuestion(text) {
     stopTts();
+    const request = new AbortController();
+    ttsRequestRef.current = request;
+    const isActive = () => ttsRequestRef.current === request;
     setTtsLoading(true);
+
+    function speakFallback() {
+      if (!isActive()) return;
+      // Discard failed ElevenLabs audio before handing control to browser TTS.
+      releaseAudio();
+      setTtsSpeaking(false);
+      setTtsPaused(false);
+      if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
+        stopTts();
+        return;
+      }
+      try {
+        const utt = new window.SpeechSynthesisUtterance(text);
+        utt.rate = 0.95;
+        synthRef.current = utt;
+        const isCurrent = () => isActive() && synthRef.current === utt;
+        utt.onstart = utt.onresume = () => {
+          if (isCurrent()) { setTtsSpeaking(true); setTtsPaused(false); }
+        };
+        utt.onpause = () => {
+          if (isCurrent()) { setTtsSpeaking(false); setTtsPaused(true); }
+        };
+        utt.onend = utt.onerror = () => {
+          if (isCurrent()) {
+            synthRef.current = null;
+            stopTts();
+          }
+        };
+        window.speechSynthesis.speak(utt);
+      } catch {
+        stopTts();
+      }
+    }
+
     try {
-      // voice_id is included in the request body for API consistency but the
-      // backend ignores it and uses the hardcoded INTERVIEW_VOICE_ID constant.
+      // The backend uses its configured interview voice.
       const res = await fetch("/api/interviews/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
         body: JSON.stringify({ text, voice_id: "cjVigY5qzO86Huf0OWal" }),
+        signal: request.signal,
       });
-      if (!res.ok) return;
+      if (!res.ok) throw new Error("ElevenLabs failed");
       const blob = await res.blob();
+      // A pending request must not play after exit, submission or replay.
+      if (!isActive()) return;
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
       audioRef.current = audio;
-      audio.onplay = () => { setTtsSpeaking(true); setTtsPaused(false); };
-      audio.onpause = () => { if (!audio.ended) { setTtsSpeaking(false); setTtsPaused(true); } };
-      audio.onended = () => { setTtsSpeaking(false); setTtsPaused(false); URL.revokeObjectURL(url); };
-      audio.onerror = () => { setTtsSpeaking(false); setTtsPaused(false); };
-      // Browser autoplay policy rejects play() silently when the AudioContext
-      // is suspended. Awaiting surfaces that rejection so the catch block can
-      // reset state instead of leaving the UI stuck.
+      const isCurrent = () => isActive() && audioRef.current === audio;
+      audio.onplay = () => {
+        if (isCurrent()) { setTtsSpeaking(true); setTtsPaused(false); }
+      };
+      audio.onpause = () => {
+        if (isCurrent() && !audio.ended) { setTtsSpeaking(false); setTtsPaused(true); }
+      };
+      audio.onended = () => { if (isCurrent()) stopTts(); };
       await audio.play();
+      // Initial playback failures reject play(); later media errors also fall back.
+      if (isCurrent()) audio.onerror = () => { if (isCurrent()) speakFallback(); };
     } catch {
-      setTtsSpeaking(false);
-      setTtsPaused(false);
+      if (isActive()) speakFallback();
     } finally {
-      setTtsLoading(false);
+      if (isActive()) setTtsLoading(false);
     }
   }
 
@@ -379,6 +450,7 @@ export default function Interviews() {
   }
 
   function backToList() {
+    stopTts();
     setActiveSession(null);
     setCurrentTurn(null);
     setAllTurns([]);
@@ -680,7 +752,7 @@ export default function Interviews() {
                       )}
                       {ttsPaused && (
                         <>
-                          <Tooltip title="Resume (rewinds ~1s)" arrow>
+                          <Tooltip title={synthRef.current ? "Resume" : "Resume (rewinds ~1s)"} arrow>
                             <IconButton size="small" onClick={resumeTts} sx={{ color: "#f59e0b", "&:hover": { color: "#fbbf24" } }}>
                               <PlayArrow sx={{ fontSize: 15 }} />
                             </IconButton>
