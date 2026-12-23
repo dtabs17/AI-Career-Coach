@@ -491,9 +491,9 @@ The Vite configuration includes:
 - standalone display mode
 - icons
 - service worker registration
-- runtime caching rules for selected assets and API requests
+- runtime caching for Google Fonts
 
-This allows the app to behave more like an installable web app on supported devices and browsers.
+The app shell can open offline. API requests need a network connection because responses can contain personal data. When the updated service worker activates, it removes the API cache used by earlier versions.
 
 ## Project structure
 

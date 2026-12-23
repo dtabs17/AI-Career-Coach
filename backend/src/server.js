@@ -14,6 +14,11 @@ const isProd = process.env.NODE_ENV === "production";
 // Express helpers behave correctly behind Render or a similar platform.
 if (isProd) app.set("trust proxy", 1);
 
+app.use("/api", (_req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  next();
+});
+
 app.use(express.json({ limit: "1mb" }));
 app.use(cookieParser());
 
