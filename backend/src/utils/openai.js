@@ -26,7 +26,11 @@ async function getClient() {
       throw new Error("OPENAI_API_KEY is not set");
     }
 
-    return new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+    return new OpenAI({
+      apiKey: process.env.OPENAI_API_KEY,
+      timeout: 30000,
+      maxRetries: 0,
+    });
   })();
 
   return clientPromise;
@@ -81,17 +85,28 @@ async function generateCoachReply({ messages, profile, skills }) {
     "Do not invent user achievements. If info is missing, ask a short clarifying question.",
     "",
     "Student context:",
-    profileLine,
+    profileLine.slice(0, 4000),
     "",
     "Student skills (self-reported):",
-    skillLine,
+    skillLine.slice(0, 4000),
   ].join("\n");
+
+  // Keep the latest messages within a bounded input size, including older stored replies.
+  const context = [];
+  let remaining = 12000;
+  for (const message of messages.slice(-12).reverse()) {
+    const content = message.content.slice(0, 4000);
+    if (content.length > remaining) break;
+    context.unshift({ role: message.role, content });
+    remaining -= content.length;
+  }
 
   // The "developer" role is used instead of "system" as required by the GPT-4o API.
   const completion = await client.chat.completions.create({
     model,
-    messages: [{ role: "developer", content: instructions }, ...messages],
+    messages: [{ role: "developer", content: instructions }, ...context],
     temperature: 0.6,
+    max_completion_tokens: 800,
   });
 
   const text = completion?.choices?.[0]?.message?.content;
@@ -129,7 +144,7 @@ async function generateInterviewQuestion({ roleTitle, mode, turnNumber, totalQue
   }
 
   const context = previousTurns && previousTurns.length > 0
-    ? `Previous questions in this interview:\n${previousTurns.map(t => `Q${t.turn_number}: ${t.question}`).join("\n")}`
+    ? `Previous questions in this interview:\n${previousTurns.map(t => `Q${t.turn_number}: ${t.question.slice(0, 1500)}`).join("\n")}`
     : "This is the first question.";
 
   const prompt = `You are conducting a mock interview for the role: "${roleTitle}".
@@ -153,7 +168,7 @@ Return ONLY the question text, no preamble.`;
     model,
     messages: [{ role: "user", content: prompt }],
     temperature: 0.7,
-    max_tokens: 200,
+    max_completion_tokens: 200,
   });
 
   const question = completion?.choices?.[0]?.message?.content;
@@ -181,7 +196,7 @@ async function evaluateAnswer({ question, answer, roleTitle, mode }) {
 
   const prompt = `You are an expert interview coach evaluating a mock interview answer for the role: "${roleTitle}".
 
-Question asked: ${question}
+Question asked: ${question.slice(0, 1500)}
 
 Candidate's answer: ${answer}
 
@@ -206,6 +221,7 @@ Respond in this exact JSON format:
     model,
     messages: [{ role: "user", content: prompt }],
     temperature: 0.5,
+    max_completion_tokens: 500,
     response_format: { type: "json_object" },
   });
 

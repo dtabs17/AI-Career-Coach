@@ -5,6 +5,7 @@
 const router = require("express").Router();
 const { pool } = require("../db");
 const { requireAuth } = require("../middleware/auth_middleware");
+const { allowAiRequest } = require("../middleware/ai_usage_limits");
 const { generateInterviewQuestion, evaluateAnswer } = require("../utils/openai");
 
 /**
@@ -57,7 +58,7 @@ router.post("/sessions", requireAuth, async (req, res, next) => {
     const userId = req.user.id;
     const { role_id, mode, total_questions = 5 } = req.body || {};
 
-    if (!role_id) {
+    if (!Number.isSafeInteger(Number(role_id)) || Number(role_id) < 1) {
       return res.status(400).json({ error: "role_id required" });
     }
 
@@ -75,6 +76,13 @@ router.post("/sessions", requireAuth, async (req, res, next) => {
 
     const client = await pool.connect();
     try {
+      const { rows: roleRows } = await client.query(
+        `SELECT title, description FROM career_roles WHERE id = $1`,
+        [role_id]
+      );
+      const role = roleRows[0];
+      if (!role) return res.status(400).json({ error: "Role not found" });
+      if (!await allowAiRequest(res, userId, "openai", { client })) return;
       await client.query("BEGIN");
 
       const { rows: sessionRows } = await client.query(
@@ -86,12 +94,6 @@ router.post("/sessions", requireAuth, async (req, res, next) => {
       );
 
       const session = sessionRows[0];
-      const { rows: roleRows } = await client.query(
-        `SELECT title, description FROM career_roles WHERE id = $1`,
-        [role_id]
-      );
-      const role = roleRows[0];
-
       // The first question is generated and persisted inside the same transaction
       // so the session is never left in a state where it has no turn to display.
       const firstQuestion = await generateInterviewQuestion({
@@ -198,18 +200,14 @@ router.post("/sessions/:id/answer", requireAuth, async (req, res, next) => {
 
     const client = await pool.connect();
     try {
-      await client.query("BEGIN");
-
       const check = await assertSessionOwner(client, sessionId, userId);
       if (!check.ok) {
-        await client.query("ROLLBACK");
         return res.status(check.status).json({ error: check.error });
       }
 
       const session = check.session;
 
       if (session.status !== "in_progress") {
-        await client.query("ROLLBACK");
         return res.status(400).json({ error: "Interview already completed" });
       }
 
@@ -222,12 +220,10 @@ router.post("/sessions/:id/answer", requireAuth, async (req, res, next) => {
 
       const currentTurn = currentTurnRows[0];
       if (!currentTurn) {
-        await client.query("ROLLBACK");
         return res.status(400).json({ error: "Current question not found" });
       }
 
       if (currentTurn.user_answer) {
-        await client.query("ROLLBACK");
         return res.status(400).json({ error: "Question already answered" });
       }
 
@@ -236,6 +232,11 @@ router.post("/sessions/:id/answer", requireAuth, async (req, res, next) => {
         [session.role_id]
       );
       const roleTitle = roleRows[0]?.title || "Unknown Role";
+
+      const isLastQuestion = currentTurnNumber >= session.total_questions;
+      // The last answer needs evaluation only; earlier answers also generate a question.
+      if (!await allowAiRequest(res, userId, "openai", { units: isLastQuestion ? 1 : 2, client })) return;
+      await client.query("BEGIN");
 
       const evaluation = await evaluateAnswer({
         question: currentTurn.question,
@@ -250,8 +251,6 @@ router.post("/sessions/:id/answer", requireAuth, async (req, res, next) => {
          WHERE id = $4`,
         [answer, evaluation.rating, evaluation.feedback, currentTurn.id]
       );
-
-      const isLastQuestion = currentTurnNumber >= session.total_questions;
 
       let nextTurn = null;
 
@@ -362,12 +361,17 @@ router.delete("/sessions/:id", requireAuth, async (req, res, next) => {
 
 router.get("/voices", requireAuth, async (req, res, next) => {
   try {
+    if (!await allowAiRequest(res, req.user.id, "elevenlabs")) return;
     const response = await fetch("https://api.elevenlabs.io/v1/voices", {
       headers: { "xi-api-key": process.env.ELEVENLABS_API_KEY },
+      signal: AbortSignal.timeout(30000),
     });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return res.status(502).json({ error: "Failed to fetch voices from ElevenLabs" });
+    }
     const data = await response.json();
-    if (!data.voices) {
-      console.log("ElevenLabs voices error:", data);
+    if (!Array.isArray(data.voices)) {
       return res.status(502).json({ error: "Failed to fetch voices from ElevenLabs" });
     }
     const voices = data.voices.map((v) => ({ voice_id: v.voice_id, name: v.name }));
@@ -382,9 +386,14 @@ const INTERVIEW_VOICE_ID = "cjVigY5qzO86Huf0OWal";
 
 router.post("/tts", requireAuth, async (req, res, next) => {
   try {
-    const { text } = req.body;
+    const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+    if (!text || text.length > 1500) {
+      return res.status(400).json({ error: "Speech text must contain between 1 and 1500 characters." });
+    }
+    if (!await allowAiRequest(res, req.user.id, "elevenlabs", { monthlyUnits: text.length })) return;
     const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${INTERVIEW_VOICE_ID}`, {
       method: "POST",
+      signal: AbortSignal.timeout(30000),
       headers: {
         "xi-api-key": process.env.ELEVENLABS_API_KEY,
         "Content-Type": "application/json",
@@ -396,8 +405,8 @@ router.post("/tts", requireAuth, async (req, res, next) => {
       }),
     });
     if (!response.ok) {
-      const errText = await response.text();
-      return res.status(response.status).json({ error: errText });
+      await response.body?.cancel();
+      return res.status(502).json({ error: "Speech service is unavailable." });
     }
     const buffer = Buffer.from(await response.arrayBuffer());
     res.setHeader("Content-Type", "audio/mpeg");

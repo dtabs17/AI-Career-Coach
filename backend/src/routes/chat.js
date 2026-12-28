@@ -1,6 +1,7 @@
 const router = require("express").Router();
 const { pool } = require("../db");
 const { requireAuth } = require("../middleware/auth_middleware");
+const { allowAiRequest } = require("../middleware/ai_usage_limits");
 const { generateCoachReply } = require("../utils/openai");
 const { buildFallbackReply } = require("../utils/openai_utils");
 const DEFAULT_TITLE = "New Chat";
@@ -225,6 +226,7 @@ router.post("/sessions/:sessionId/messages", requireAuth, async (req, res, next)
     const owner = await assertSessionOwner(client, sessionId, userId);
     if (!owner.ok) return res.status(owner.status).json({ error: owner.error });
     await client.query("SELECT pg_advisory_lock($1::int, $2::int)", [lockKey1, lockKey2]);
+    if (!await allowAiRequest(res, userId, "openai", { client })) return;
 
     await client.query("BEGIN");
 
