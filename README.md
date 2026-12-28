@@ -175,12 +175,14 @@ From the project root, load the schema file first and the lookup seed second.
 ```bash
 psql -d ai_career_coach -f ai_career_coach.sql
 psql -d ai_career_coach -f lookup_seed.sql
+psql -d ai_career_coach -f backend/migrations/001_ai_usage_limits.sql
 ```
 
 What each file does:
 
 - `ai_career_coach.sql` creates the schema, constraints, indexes, triggers, and foreign keys
 - `lookup_seed.sql` loads the lookup data used by the app, mainly roles, skills, and role-to-skill mappings
+- `backend/migrations/001_ai_usage_limits.sql` creates the AI usage counters. Run this migration on existing databases before deploying the updated backend.
 
 ### 5. Create the backend `.env` file
 
@@ -209,6 +211,12 @@ OPENAI_API_KEY=your_openai_api_key
 OPENAI_MODEL=gpt-4o-mini
 
 ELEVENLABS_API_KEY=your_elevenlabs_api_key
+
+# Optional application-wide AI allowances
+OPENAI_DAILY_LIMIT=150
+OPENAI_MONTHLY_LIMIT=1000
+ELEVENLABS_DAILY_LIMIT=30
+ELEVENLABS_MONTHLY_CHAR_LIMIT=10000
 ```
 
 Notes:
@@ -220,6 +228,19 @@ Notes:
 - `OPENAI_MODEL` falls back to `gpt-4o-mini` if you do not set it.
 - `CORS_ORIGIN` is only needed for local development.
 - The current frontend codebase does not require a separate frontend `.env` file.
+
+AI usage is limited per account and across the application:
+
+| Provider | Per account per minute | Per account per day | Application per day | Application per month |
+| --- | ---: | ---: | ---: | ---: |
+| OpenAI | 5 calls | 50 calls | 150 calls | 1,000 calls |
+| ElevenLabs | 3 requests | 20 requests | 30 requests | 10,000 text characters |
+
+OpenAI chat and interviews share the same allowance. An interview answer uses two calls if another question is required, or one for the final answer. ElevenLabs voice-list requests count as one request and one character against the monthly allowance. Speech input is limited to 1,500 characters per request. Chat context and model output are capped, provider calls time out after 30 seconds, and OpenAI automatic retries are disabled.
+
+The counters are stored in PostgreSQL and reset on fixed UTC minute, day and month boundaries. Requests are reserved before provider calls, including calls that later fail, because failed calls may still be billable. When a limit is reached, the API returns HTTP 429; interview narration can fall back to browser speech synthesis. If the quota database is unavailable, the application does not send the paid request.
+
+These defaults limit usage rather than guarantee a monetary ceiling. Review provider pricing, set an ElevenLabs API key credit quota, and configure OpenAI billing alerts and an enforced spending limit separately, where available.
 
 ### 6. Run the backend
 
@@ -461,11 +482,13 @@ The lookup data is seeded separately from user-generated data. This makes it eas
 
 ## Testing
 
-The backend currently includes automated Jest tests for the most important pure logic and utility areas:
+The backend includes automated Jest tests for utility logic and AI request limits:
 
 - `openai_utils.test.js`
 - `planner_logic.test.js`
 - `scoring.test.js`
+- `ai_request_limits.test.js`
+- `ai_usage_postgres.test.js` (requires a test database)
 
 These tests cover things like:
 
@@ -480,6 +503,8 @@ Run the tests from the `backend` folder:
 ```bash
 npm test
 ```
+
+To include the PostgreSQL quota tests, set `AI_USAGE_TEST_DATABASE_URL` to a disposable database where the test user can create schemas, then run the same command. These tests use an isolated schema and do not call AI providers.
 
 ## PWA support
 
