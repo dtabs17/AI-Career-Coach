@@ -1,8 +1,44 @@
 const router = require("express").Router();
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+const { rateLimit } = require("express-rate-limit");
 const { pool } = require("../db");
 const { requireAuth } = require("../middleware/auth_middleware");
+
+const authLimitOptions = {
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: "Too many attempts. Please try again later." },
+};
+
+const registerLimit = rateLimit({
+  ...authLimitOptions,
+  windowMs: 60 * 60 * 1000,
+  limit: 10,
+});
+
+const loginLimit = rateLimit({
+  ...authLimitOptions,
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+});
+
+const accountLoginLimit = rateLimit({
+  ...authLimitOptions,
+  windowMs: 15 * 60 * 1000,
+  limit: 15,
+  keyGenerator: (req) => req.body.email.toLowerCase(),
+  skipSuccessfulRequests: true,
+});
+
+function validateCredentials(req, res, next) {
+  const { email, password } = req.body || {};
+  if (typeof email !== "string" || !email || email.length > 255 ||
+      typeof password !== "string" || !password) {
+    return res.status(400).json({ error: "Email and password are required." });
+  }
+  next();
+}
 
 /**
  * Converts a JWT expiry string (e.g. "7d", "2h", "30m") into milliseconds.
@@ -57,10 +93,18 @@ function setAuthCookie(res, userId) {
   });
 }
 
-router.post("/register", async (req, res, next) => {
+router.post("/register", registerLimit, validateCredentials, async (req, res, next) => {
   try {
     const { email, password } = req.body || {};
-    if (!email || !password) return res.status(400).json({ error: "email and password required" });
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: "Enter a valid email address." });
+    }
+    if (Array.from(password).length < 15) {
+      return res.status(400).json({ error: "Your password must be at least 15 characters long." });
+    }
+    if (bcrypt.truncates(password)) {
+      return res.status(400).json({ error: "Your password is too long (maximum 72 UTF-8 bytes)." });
+    }
 
     const existing = await pool.query(`SELECT id FROM users WHERE email = $1`, [email]);
     if (existing.rowCount) return res.status(409).json({ error: "Email already in use" });
@@ -72,9 +116,12 @@ router.post("/register", async (req, res, next) => {
     const created = await pool.query(
       `INSERT INTO users (email, password_hash)
        VALUES ($1, $2)
+       ON CONFLICT (email) DO NOTHING
        RETURNING id, email`,
       [email, passwordHash]
     );
+
+    if (!created.rowCount) return res.status(409).json({ error: "Email already in use" });
 
     setAuthCookie(res, created.rows[0].id);
     res.status(201).json(created.rows[0]);
@@ -83,10 +130,9 @@ router.post("/register", async (req, res, next) => {
   }
 });
 
-router.post("/login", async (req, res, next) => {
+router.post("/login", loginLimit, validateCredentials, accountLoginLimit, async (req, res, next) => {
   try {
     const { email, password } = req.body || {};
-    if (!email || !password) return res.status(400).json({ error: "email and password required" });
 
     const result = await pool.query(
       `SELECT id, email, password_hash FROM users WHERE email = $1`,
