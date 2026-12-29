@@ -6,7 +6,7 @@ The original final-year project was awarded 81%. Its dissertation (chapter 5) do
 
 The final dissertation run reported 113 passing Jest tests across three suites: recommendation scoring and snapshot hashing, planner logic, and OpenAI response utilities.
 
-The tests were designed to check expected values, bounds, deterministic output and malformed AI responses rather than simply exercising code paths. The current [backend test directory](../backend/src/__tests__) includes additional security and quota tests. See the [README](../README.md#testing) for current test commands and database requirements.
+The tests were designed to check expected values, bounds, deterministic output and malformed AI responses rather than simply exercising code paths. The current [backend test directory](../backend/src/__tests__) includes additional security and quota tests. See the [README](../README.md#development-checks) for current test commands and database requirements.
 
 ## Functional requirements and test cases
 
