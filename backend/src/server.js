@@ -14,6 +14,17 @@ const isProd = process.env.NODE_ENV === "production";
 // Express helpers behave correctly behind Render or a similar platform.
 if (isProd) app.set("trust proxy", 1);
 
+app.disable("x-powered-by");
+app.use((_req, res, next) => {
+  res.set({
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+  });
+  next();
+});
+
 app.use("/api", (_req, res, next) => {
   res.set("Cache-Control", "no-store");
   next();
@@ -55,6 +66,12 @@ if (isProd) {
 // Keep internal errors opaque in production while preserving full messages
 // locally to speed up debugging.
 app.use((err, req, res, next) => {
+  if (err.type === "entity.parse.failed") {
+    return res.status(400).json({ error: "Invalid JSON" });
+  }
+  if (err.type === "entity.too.large") {
+    return res.status(413).json({ error: "Request body too large" });
+  }
   console.error(err);
   const message =
     isProd ? "Server error" : (err.message || "Server error");
@@ -62,4 +79,6 @@ app.use((err, req, res, next) => {
 });
 
 const port = process.env.PORT || 3001;
-app.listen(port);
+if (require.main === module) app.listen(port);
+
+module.exports = app;

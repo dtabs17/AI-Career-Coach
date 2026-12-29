@@ -26,6 +26,14 @@ export default function Register() {
   async function onSubmit(e) {
     e.preventDefault();
     setErr("");
+    if (Array.from(password).length < 15) {
+      setErr("Your password must be at least 15 characters long.");
+      return;
+    }
+    if (new TextEncoder().encode(password).length > 72) {
+      setErr("Your password is too long (maximum 72 UTF-8 bytes).");
+      return;
+    }
     if (!passwordsMatch) { setErr("Passwords do not match."); return; }
     setLoading(true);
     try {
@@ -67,6 +75,7 @@ export default function Register() {
             label="Password" type={showPw ? "text" : "password"} fullWidth
             value={password} onChange={(e) => setPassword(e.target.value)}
             autoComplete="new-password" required
+            helperText="At least 15 characters, up to 72 UTF-8 bytes."
             InputProps={{
               endAdornment: (
                 <InputAdornment position="end">

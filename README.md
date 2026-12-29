@@ -452,6 +452,20 @@ Current security-related design choices include:
 
 This project reduces common client-side token exposure risks by avoiding token storage in browser-accessible JavaScript state. It does not currently implement a separate CSRF token mechanism.
 
+New passwords must contain at least 15 characters and fit within bcrypt's 72-byte UTF-8 limit. Existing accounts can still sign in with their original credentials. Registration checks email format but does not verify ownership of the email address.
+
+Authentication requests are limited as follows:
+
+| Action | Limit |
+| --- | --- |
+| Registration | 10 requests per client IP per hour |
+| Login | 30 requests per client IP per 15 minutes |
+| Login by email | 15 unsuccessful attempts per email per 15 minutes |
+
+These are in-memory limits for a single server instance. They reset when the server restarts and are not shared across instances. An account may be temporarily throttled even when the correct password is supplied. Responses exceeding a limit return HTTP 429 with a retry interval. In production, the IP limits depend on Express identifying the client correctly through the hosting proxy. Verify the configured proxy trust against the deployment before relying on these limits.
+
+The server also sends headers to prevent MIME type sniffing, framing and object embedding, restrict the document base URL and avoid sending referrer information. The Content Security Policy is limited to these directives; it is not a comprehensive script or resource policy.
+
 ## API route summary
 
 The backend exposes these main route groups:
@@ -482,11 +496,12 @@ The lookup data is seeded separately from user-generated data. This makes it eas
 
 ## Testing
 
-The backend includes automated Jest tests for utility logic and AI request limits:
+The backend includes automated Jest tests for utility logic, authentication and AI request limits:
 
 - `openai_utils.test.js`
 - `planner_logic.test.js`
 - `scoring.test.js`
+- `auth_security.test.js`
 - `ai_request_limits.test.js`
 - `ai_usage_postgres.test.js` (requires a test database)
 
