@@ -49,119 +49,57 @@ For the database relationships and the reasoning behind key implementation choic
 
 ## Getting started
 
-### 1. Clone the repository
+You'll need Git, Node.js 24 LTS (with npm) and PostgreSQL 17 or 18, including the `psql` and `createdb` command-line tools. Use the latest patch releases.
+
+### 1. Clone the repository and install dependencies
 
 ```bash
 git clone https://github.com/dtabs17/AI-Career-Coach.git
 cd AI-Career-Coach
+npm ci --prefix backend
+npm ci --prefix frontend
 ```
 
-### 2. Install dependencies
+### 2. Set up the database
 
-Install backend dependencies:
+From the project root, create a new local database and load the schema, lookup data and AI usage migration:
 
 ```bash
-cd backend
-npm ci
+createdb -h localhost -U postgres ai_career_coach
+psql -X -h localhost -U postgres -d ai_career_coach --set=ON_ERROR_STOP=1 --single-transaction -f ai_career_coach.sql -f lookup_seed.sql -c "SET search_path TO public" -f backend/migrations/001_ai_usage_limits.sql
 ```
 
-Install frontend dependencies:
+Replace `postgres` with your local PostgreSQL username if needed. You can also create the database in DBeaver or pgAdmin. Make sure the PostgreSQL command-line tools are on your PATH before running the commands.
+
+The restore stops on the first error and rolls back if any part fails. Only run it on a new, empty database. The SQL dumps contain `psql` commands, so use `psql` rather than pasting them into a SQL editor.
+
+For an existing database, back it up and apply only the migrations in [backend/migrations](backend/migrations/) that have not already been applied, in numerical order, before deploying code that depends on them. Do not reload the original schema or seed data.
+
+### 3. Configure the backend
+
+Copy [backend/.env.example](backend/.env.example) to `backend/.env` and fill in your database credentials. Generate a random JWT secret with:
 
 ```bash
-cd ../frontend
-npm ci
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-### 3. Create a PostgreSQL database
-
-Create a local PostgreSQL database for the project. The exact command depends on how PostgreSQL is installed on your machine, but a typical CLI example looks like this:
-
-```bash
-createdb ai_career_coach
-```
-
-If you prefer pgAdmin, create a new database there instead.
-
-### 4. Load the schema and seed data
-
-From the project root, load the schema file first and the lookup seed second.
-
-```bash
-psql -d ai_career_coach -f ai_career_coach.sql
-psql -d ai_career_coach -f lookup_seed.sql
-psql -d ai_career_coach -f backend/migrations/001_ai_usage_limits.sql
-```
-
-- `ai_career_coach.sql` creates the database schema
-- `lookup_seed.sql` loads roles, skills and their mappings
-- `backend/migrations/001_ai_usage_limits.sql` creates the AI usage counters. Run this migration on existing databases before deploying the updated backend.
-
-### 5. Create the backend `.env` file
-
-Create a `.env` file inside the `backend` folder.
-
-Example:
-
-```env
-PORT=3001
-NODE_ENV=development
-
-JWT_SECRET=replace_this_with_a_long_random_secret
-JWT_EXPIRES_IN=7d
-COOKIE_NAME=access_token
-
-DB_HOST=localhost
-DB_PORT=5432
-DB_NAME=ai_career_coach
-DB_USER=postgres
-DB_PASSWORD=your_password
-DB_SSL=false
-
-CORS_ORIGIN=http://localhost:5173
-
-OPENAI_API_KEY=your_openai_api_key
-OPENAI_MODEL=gpt-4o-mini
-
-ELEVENLABS_API_KEY=your_elevenlabs_api_key
-
-# Optional application-wide AI allowances
-OPENAI_DAILY_LIMIT=150
-OPENAI_MONTHLY_LIMIT=1000
-ELEVENLABS_DAILY_LIMIT=30
-ELEVENLABS_MONTHLY_CHAR_LIMIT=10000
-```
-
-Notes:
-
-- You can use `DATABASE_URL` instead of the individual `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` values if you prefer a single connection string.
-- `DB_SSL` is mainly useful when connecting to managed PostgreSQL services that require SSL.
-- `COOKIE_NAME` falls back to `access_token` if you do not set it.
-- `JWT_EXPIRES_IN` falls back to `7d` if you do not set it.
-- `OPENAI_MODEL` falls back to `gpt-4o-mini` if you do not set it.
-- `CORS_ORIGIN` is only needed for local development.
-- The current frontend codebase does not require a separate frontend `.env` file.
+Set `JWT_SECRET` to the generated value. OpenAI and ElevenLabs API keys are only needed for features that use those services. Keep the environment file private. The frontend does not need its own environment file.
 
 See [AI usage limits](docs/architecture.md#ai-usage-limits) for default quotas, configuration and billing considerations.
 
-### 6. Run the backend
+### 4. Run the application
 
-From the `backend` folder:
-
-```bash
-npm run dev
-```
-
-This starts the Express server on port `3001` by default.
-
-### 7. Run the frontend
-
-Open a second terminal and start the frontend from the `frontend` folder:
+Start the backend and frontend in separate terminals from the project root:
 
 ```bash
-npm run dev
+npm run dev --prefix backend
 ```
 
-The frontend uses the Vite dev server and proxies `/api` requests to `http://localhost:3001`.
+```bash
+npm run dev --prefix frontend
+```
+
+Open http://localhost:5173. Vite forwards API requests to the backend on port 3001.
 
 ## Development checks
 
@@ -173,7 +111,7 @@ The frontend uses the Vite dev server and proxies `/api` requests to `http://loc
 | `frontend` | `npm run preview` | Preview the production build |
 | `frontend` | `npm run lint` | Run ESLint |
 
-To include the PostgreSQL quota tests, set `AI_USAGE_TEST_DATABASE_URL` to a disposable database where the test user can create schemas, then run `npm test` from `backend`. These tests use an isolated schema and do not call AI providers.
+To include the PostgreSQL quota tests, set `AI_USAGE_TEST_DATABASE_URL` to a disposable database where the test user can create schemas, then run `npm test` from `backend`. These tests use an isolated schema and do not call AI providers. The [CI workflow](.github/workflows/ci.yml) runs the full backend test suite, checks a fresh database setup, lints the frontend and builds it on pull requests and pushes to `main`.
 
 ## Security and privacy
 
